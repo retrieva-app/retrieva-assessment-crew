@@ -20,11 +20,29 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .prompts import (
+    CLAUSE_MAPPER_GOAL,
+    CLAUSE_MAPPER_GOAL_NAME,
+    CONTROL_SCORER_GOAL,
+    CONTROL_SCORER_GOAL_NAME,
+    GAP_ANALYST_GOAL,
+    GAP_ANALYST_GOAL_NAME,
+    GAP_TASK_DESCRIPTION,
+    GAP_TASK_NAME,
+    MAP_TASK_DESCRIPTION,
+    MAP_TASK_NAME,
+    SCORE_TASK_DESCRIPTION,
+    SCORE_TASK_NAME,
+    VERDICTS,
+    resolve_prompt,
+)
 from .settings import Settings, load_settings
 
 logger = logging.getLogger("retrieva-assessment-crew")
 
-VERDICTS = ("compliant", "partial", "non_compliant", "insufficient_evidence", "not_applicable")
+# Re-exported for backward compatibility: VERDICTS moved to .prompts (RTV-81c) but historically lived
+# here, so keep `from ...crew import VERDICTS` working for any existing consumer/test.
+__all__ = ["AssessmentCrew", "AssessmentOutput", "VERDICTS"]
 
 # Compact DORA ICT third-party control catalog (RTV-81b). Until the supervisor passes the full control
 # library in the A2A request, this canonical set gives the crew a STABLE ref taxonomy to map clauses to
@@ -236,12 +254,14 @@ class AssessmentCrew:
                 catalog = CONTROL_CATALOG
                 valid_refs = ["DORA-ART28", "DORA-ART29", "DORA-ART30"]
 
+            # Agent-field tiering (AI-engineering decision): only each agent's GOAL — the tunable
+            # directive — is Langfuse-managed via `resolve_prompt` (returns the version at
+            # LANGFUSE_PROMPT_LABEL (dev=`latest`), else the Git baseline verbatim). `role` (a label)
+            # and `backstory` (one-line persona flavour) are NOT worth managing, so they are plain
+            # in-code literals — byte-identical to the original inline Agent(...) definitions.
             clause_mapper = Agent(
                 role="DORA clause mapper",
-                goal=(
-                    "Map each contract clause to the catalog control(s) it addresses, using the EXACT "
-                    "catalog ref (e.g. DORA-ART30). Map only what the clause text actually supports."
-                ),
+                goal=resolve_prompt(CLAUSE_MAPPER_GOAL_NAME, CLAUSE_MAPPER_GOAL),
                 backstory="A meticulous compliance analyst who only maps what the clause text supports.",
                 llm=llm,
                 verbose=False,
@@ -249,10 +269,7 @@ class AssessmentCrew:
             )
             gap_analyst = Agent(
                 role="DORA gap analyst",
-                goal=(
-                    "For EACH catalog control, judge whether the mapped clauses cover its requirement "
-                    "and what is still missing. A control that NO clause addresses is a full gap."
-                ),
+                goal=resolve_prompt(GAP_ANALYST_GOAL_NAME, GAP_ANALYST_GOAL),
                 backstory="A sceptical auditor who flags missing coverage and never assumes.",
                 llm=llm,
                 verbose=False,
@@ -260,68 +277,33 @@ class AssessmentCrew:
             )
             control_scorer = Agent(
                 role="DORA control scorer",
-                goal=(
-                    "Give every catalog control a calibrated verdict + confidence, grounded in the "
-                    "clause text and any cited evidence — never a guess, never a fabricated citation."
-                ),
+                goal=resolve_prompt(CONTROL_SCORER_GOAL_NAME, CONTROL_SCORER_GOAL),
                 backstory="A calibrated reviewer who would rather say 'insufficient evidence' than guess.",
                 llm=llm,
                 verbose=False,
                 allow_delegation=False,
             )
 
-            ctx = (
-                "DORA ICT third-party control catalog (assess against THESE, use the exact refs):\n"
-                f"{catalog}\n\n"
-                "Control library version: {controlLibraryVersion}\n"
-                "Contract clauses (the primary basis for contractual coverage):\n{clauses}\n"
-                "Evidence references — cite by id to support a finding; do NOT invent evidence:\n"
-                "{evidenceRefs}"
-            )
+            # Task descriptions are now managed in Langfuse (RTV-81c). `resolve_prompt` returns the
+            # version at LANGFUSE_PROMPT_LABEL (dev=`latest`) and, when Langfuse is absent/unreachable,
+            # the Git baseline verbatim — so with the seeded baseline the crew's behaviour is unchanged.
+            # The map prompt injects the runtime `catalog` (Langfuse `{{catalog}}` var); CrewAI still
+            # fills `{controlLibraryVersion}`/`{clauses}`/`{evidenceRefs}` at kickoff (single-brace).
             map_task = Task(
-                description="Map each clause to the catalog control(s) it addresses (use exact refs).\n"
-                + ctx,
+                description=resolve_prompt(
+                    MAP_TASK_NAME, MAP_TASK_DESCRIPTION, variables={"catalog": catalog}
+                ),
                 expected_output="(control ref, clause refs) mappings grounded in the clause text.",
                 agent=clause_mapper,
             )
             gap_task = Task(
-                description=(
-                    "For each control in the catalog, state whether ANY clause addresses it and, if so, "
-                    "what the clause still leaves unspecified. Distinguish two cases clearly: (a) a clause "
-                    "addresses the control but implementation is unproven = a PARTIAL gap; (b) NO clause "
-                    "mentions the control at all = a FULL gap. Absence of a separate evidence document is "
-                    "NOT a full gap when a clause addresses the control."
-                ),
+                description=resolve_prompt(GAP_TASK_NAME, GAP_TASK_DESCRIPTION),
                 expected_output="Per-control: addressed by a clause? partial-gap vs full-gap, + clause refs.",
                 agent=gap_analyst,
                 context=[map_task],
             )
             score_task = Task(
-                description=(
-                    "Produce the final assessment. Output a verdict object for EVERY control in the "
-                    "catalog above — one per control, NONE omitted (if there are N controls, return N "
-                    "verdicts). Each `controlRef` MUST be copied VERBATIM from the catalog's `ref` ids "
-                    "(ASCII, unchanged — do not rename, abbreviate, renumber, or use a different hyphen). "
-                    "A control that no clause addresses is NOT dropped — it gets `insufficient_evidence` "
-                    "and its ref is added to insufficientEvidence.\n"
-                    "DORA Art. 28-30 govern what the CONTRACT must contain, so the clause text is the "
-                    "primary artefact. Decide each control's verdict by this table:\n"
-                    "  • a clause addresses it AND cited evidence proves implementation → `compliant`\n"
-                    "  • a clause addresses the control but implementation is unproven (no/weak evidence) → "
-                    "`partial`  ← this is the DEFAULT when a clause is present; a missing evidence document "
-                    "does NOT downgrade it to insufficient_evidence\n"
-                    "  • a clause exists but explicitly fails/contradicts the requirement → `non_compliant`\n"
-                    "  • NO clause addresses the control at all → `insufficient_evidence` (list its ref in "
-                    "insufficientEvidence)\n"
-                    "  • the control does not apply to this arrangement → `not_applicable`\n"
-                    "Worked example: a clause granting the client AND the competent authority rights of "
-                    "access, inspection and audit, with no separate evidence file → the audit/access-rights "
-                    "control = `partial` (the required provision is in the contract; implementation is "
-                    "simply unverified). It is NOT insufficient_evidence, because a clause addresses it.\n"
-                    f"verdict ∈ {VERDICTS}; confidence ∈ [0,1], calibrated (high only with a direct clause "
-                    "+ cited evidence; NEVER high with insufficient_evidence). Cite ONLY supplied evidence "
-                    "ids; omit snippet if you have no exact quote. NEVER fabricate a verdict or a citation."
-                ),
+                description=resolve_prompt(SCORE_TASK_NAME, SCORE_TASK_DESCRIPTION),
                 expected_output="A single AssessmentOutput JSON object matching the schema.",
                 agent=control_scorer,
                 context=[map_task, gap_task],
