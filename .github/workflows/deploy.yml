@@ -1,0 +1,89 @@
+# =============================================================================
+# Deploy — retrieva-assessment-crew → Contabo box (shared-infra tenant)
+# CD step that runs AFTER "Build" succeeds on main: reaches the zero-inbound-port box
+# through the existing Cloudflare Access SSH route (ssh.int.kanmegne.com) using a
+# service token, pins the new crew image tag, and rolls the `crew` container.
+#
+# ─── Required repo secrets ───────────────────────────────────────────────────
+#   CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET   Cloudflare Access service token
+#   BOX_SSH_PRIVATE_KEY                             Box `deploy` user private key
+# ─── Required repo variables (vars.*) ────────────────────────────────────────
+#   BOX_SSH_HOST (default ssh.int.kanmegne.com) · BOX_SSH_USER (default deploy)
+#   BOX_SHARED_INFRA_DIR (default ~/shared-infra)
+# =============================================================================
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: ["Build"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: retrieva-prod-deploy-crew
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to box
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      BOX_SSH_HOST: ${{ vars.BOX_SSH_HOST || 'ssh.int.kanmegne.com' }}
+      BOX_SSH_USER: ${{ vars.BOX_SSH_USER || 'deploy' }}
+      BOX_SHARED_INFRA_DIR: ${{ vars.BOX_SHARED_INFRA_DIR || '~/shared-infra' }}
+      TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - name: Resolve image tag (short SHA of the built commit)
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SHA="${{ github.sha }}"
+          else
+            SHA="${{ github.event.workflow_run.head_sha }}"
+          fi
+          echo "sha=$(echo "$SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+      - name: Install cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+          sudo chmod +x /usr/local/bin/cloudflared
+          cloudflared --version
+
+      - name: Set up SSH key
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.BOX_SSH_PRIVATE_KEY }}" > ~/.ssh/box_deploy
+          chmod 600 ~/.ssh/box_deploy
+
+      - name: Deploy (pin crew tag + pull + roll crew)
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.sha }}"
+          REMOTE=$(cat <<REMOTE_EOF
+          set -euo pipefail
+          SHARED="${BOX_SHARED_INFRA_DIR}"
+          SHARED="\${SHARED/#\~/\$HOME}"
+          RAPP="\$(cd "\$SHARED/../retrieva-app" && pwd)"
+          TAGS="\$RAPP/.env.retrieva.tags"
+          touch "\$TAGS"
+          if grep -q '^RETRIEVA_CREW_TAG=' "\$TAGS"; then
+            sed -i "s|^RETRIEVA_CREW_TAG=.*|RETRIEVA_CREW_TAG=${TAG}|" "\$TAGS"
+          else
+            echo "RETRIEVA_CREW_TAG=${TAG}" >> "\$TAGS"
+          fi
+          grep -q '^RETRIEVA_BACKEND_TAG=' "\$TAGS" || echo 'RETRIEVA_BACKEND_TAG=latest' >> "\$TAGS"
+          flock /tmp/retrieva-prod-deploy.lock make -C "\$SHARED" retrieva-prod-up
+          REMOTE_EOF
+          )
+          ssh -o StrictHostKeyChecking=accept-new \
+              -o ConnectTimeout=30 \
+              -o ProxyCommand="cloudflared access ssh --hostname %h" \
+              -i ~/.ssh/box_deploy \
+              "${BOX_SSH_USER}@${BOX_SSH_HOST}" "bash -s" <<< "$REMOTE"
+
+      - name: Summary
+        if: always()
+        run: echo "Deployed retrieva-assessment-crew:${{ steps.tag.outputs.sha }} → box (crew)" >> "$GITHUB_STEP_SUMMARY"

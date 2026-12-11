@@ -1,10 +1,11 @@
 # =============================================================================
-# Build & Push — minicloud org standard (retrieva-assessment-crew, single image)
-# Builds the crew image and pushes to Harbor (dev registry) + ghcr-org (durable prod
-# registry); signs + SBOMs on main. Deployment is GitOps (ArgoCD) in minicloud-gitops;
-# Kargo promotes dev->prod off the ghcr image (git-Warehouse — Python image, RTV-80b).
-# The minicloud CA is baked in (ARG CA_CERT) so the crew trusts internal TLS (LiteLLM/Langfuse).
-# Org secrets (public repo inherits): TS_OAUTH_*, MINICLOUD_CA_CERT, HARBOR_USER/PASSWORD.
+# Build & Push — retrieva-assessment-crew (single image)
+# Builds the crew image and pushes to ghcr.io/retrieva-app on main; keyless cosign +
+# SBOM. No Harbor/Tailscale/Kargo/minicloud-CA (the minicloud cluster was retired) —
+# the image is pulled by the Docker-Compose deploy on the Contabo box (shared-infra
+# tenant). The crew's egress is plain HTTP on the Docker network (LiteLLM/Langfuse/
+# Qdrant by service name) → no custom CA baked. Only the default GITHUB_TOKEN is
+# needed (the package links to this repo).
 # =============================================================================
 name: Build
 
@@ -17,7 +18,7 @@ on:
   workflow_dispatch:
 
 env:
-  GHCR_ORG: ghcr.io/andrelair-platform
+  GHCR_ORG: ghcr.io/retrieva-app
   IMAGE: retrieva-assessment-crew
 
 jobs:
@@ -65,8 +66,6 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
-          build-args: |
-            CA_CERT=${{ secrets.MINICLOUD_CA_CERT }}
           tags: ${{ steps.tags.outputs.list }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
