@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # retrieva-assessment-crew (RTV-80) — A2A DORA-assessment crew. uv multi-stage, non-root.
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.8.17 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-ins
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 # No custom CA: the crew's egress is all IN-CLUSTER HTTP (LiteLLM/Langfuse/Qdrant via ClusterIP) — it
 # never speaks TLS, so httpx/openai use certifi's own (valid) bundle. The old minicloud-CA injection
 # appended the cert WITHOUT a trailing newline and forced SSL_CERT_FILE at the result → httpx's
