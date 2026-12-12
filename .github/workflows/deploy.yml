@@ -66,9 +66,8 @@ jobs:
           set -euo pipefail
           SHARED="${BOX_SHARED_INFRA_DIR}"
           SHARED="\${SHARED/#\~/\$HOME}"
-          RAPP="\$(cd "\$SHARED/../retrieva-app" && pwd)"
-          TAGS="\$RAPP/.env.retrieva.tags"
-          touch "\$TAGS"
+          TAGS="\$SHARED/workloads/retrieva/.env.retrieva.tags"
+          mkdir -p "\$(dirname "\$TAGS")"; touch "\$TAGS"
           if grep -q '^RETRIEVA_CREW_TAG=' "\$TAGS"; then
             sed -i "s|^RETRIEVA_CREW_TAG=.*|RETRIEVA_CREW_TAG=${TAG}|" "\$TAGS"
           else
