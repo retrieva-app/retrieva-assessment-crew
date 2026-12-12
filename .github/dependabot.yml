@@ -1,0 +1,49 @@
+# Dependabot — version updates (security updates enabled in repo Settings → Security).
+# Weekly + grouped minor/patch per ecosystem; majors separate; no auto-merge; conventional prefixes.
+version: 2
+updates:
+  # Python via uv (pyproject.toml + uv.lock). `uv` is a native Dependabot ecosystem; if Dependabot
+  # ever reports it unsupported, switch this to "pip" (reads pyproject.toml, won't update uv.lock).
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore"
+      prefix-development: "chore"
+      include: "scope"
+    groups:
+      uv-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "github-actions"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Docker — the crew runtime image (python:3.12-slim base).
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "docker"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      docker:
+        patterns: ["*"]
