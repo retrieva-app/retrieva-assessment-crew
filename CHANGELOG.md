@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/retrieva-app/retrieva-assessment-crew/compare/retrieva-assessment-crew-v0.1.1...retrieva-assessment-crew-v0.1.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deploy:** harden ssh with identitiesonly, batchmode and single-level host default ([#15](https://github.com/retrieva-app/retrieva-assessment-crew/issues/15)) ([d727722](https://github.com/retrieva-app/retrieva-assessment-crew/commit/d727722b97b407cdfdcb4ab7560cd3c655e3b4ef))
+
 ## [0.1.1](https://github.com/retrieva-app/retrieva-assessment-crew/compare/retrieva-assessment-crew-v0.1.0...retrieva-assessment-crew-v0.1.1) (2026-12-12)
 
 
